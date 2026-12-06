@@ -117,7 +117,7 @@ flowchart TB
 
 ```bash
 # Clone the repository
-git clone https://github.com/Pratyush-bit69/krishi-sathi.git
+git clone https://github.com/pratyush-n/krishi-sathi.git
 cd krishi-sathi
 
 # Install dependencies
