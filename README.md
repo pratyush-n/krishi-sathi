@@ -1,13 +1,23 @@
-# Krishi-Sathi — AI Precision Agriculture Platform
+<div align="center">
 
-> **Satellite to Field Nudges for Smallholder Farmers**  
-> Built for the AMD Pervasive AI Developer Contest
+# Krishi-Sathi
 
-![Python](https://img.shields.io/badge/Python-3.10+-blue?logo=python)
-![Flask](https://img.shields.io/badge/Flask-3.1-green?logo=flask)
-![ONNX](https://img.shields.io/badge/ONNX_Runtime-Ryzen_AI_NPU-red?logo=amd)
-![Three.js](https://img.shields.io/badge/Three.js-r128-black?logo=threedotjs)
-![License](https://img.shields.io/badge/License-MIT-yellow)
+### AI Precision Agriculture Platform — Satellite-to-Field Nudges for Smallholder Farmers
+
+**Sentinel-2 STAC Imagery • Open-Meteo Weather • Soil Moisture, Pest Anomaly & Yield Models • AMD Ryzen™ AI NPU ONNX Export • 5-Language Farmer Nudges • 3D Three.js Globe**
+
+![Python 3.10+](https://img.shields.io/badge/Python-3.10+-3776AB?style=flat-square&logo=python&logoColor=white)
+![Flask 3.1](https://img.shields.io/badge/Flask-3.1-000000?style=flat-square&logo=flask&logoColor=white)
+![ONNX Runtime](https://img.shields.io/badge/ONNX_Runtime-Ryzen_AI_NPU-ED1C24?style=flat-square&logo=amd&logoColor=white)
+![Three.js](https://img.shields.io/badge/Three.js-3D_Globe-111827?style=flat-square&logo=threedotjs&logoColor=white)
+![Tests](https://img.shields.io/badge/Pytest-22_Passing-10B981?style=flat-square&logo=pytest&logoColor=white)
+[![License: MIT](https://img.shields.io/badge/License-MIT-22c55e?style=flat-square)](LICENSE)
+
+*Built for the AMD Pervasive AI Developer Contest*
+
+[Overview](#what-is-krishi-sathi) · [Architecture](#architecture) · [Key Features](#key-features) · [Pilot Sites](#pilot-sites-6) · [Quick Start](#quick-start) · [API Reference](#api-endpoints) · [Roadmap](#future-scalability--production-roadmap)
+
+</div>
 
 ---
 
@@ -60,41 +70,26 @@ As Krishi-Sathi scales from pilot to production, the platform roadmap is designe
 
 ## Architecture
 
-```
-┌──────────────────────────────────────────────┐
-│              Sentinel-2 L2A                  │
-│         (Copernicus STAC API)                │
-└─────────────────┬────────────────────────────┘
-                  │
-        ┌─────────▼─────────┐
-        │   pipeline.py     │  ← Spectral Index Computation
-        │   (NDVI, NDWI,    │     Open-Meteo Weather Fetch
-        │    BSI, RECI)     │     SQLite Time Series Store
-        └─────────┬─────────┘
-                  │
-    ┌─────────────┼─────────────┐
-    ▼             ▼             ▼
-┌─────────┐ ┌──────────┐ ┌──────────┐
-│  SMC    │ │  Pest    │ │  Yield   │
-│  CNN    │ │ Anomaly  │ │Forecaster│
-│(models) │ │(models)  │ │(models)  │
-└────┬────┘ └────┬─────┘ └────┬─────┘
-     │           │             │
-     └─────┬─────┴─────┬───────┘
-           │           │
-   ┌───────▼───┐ ┌─────▼──────┐
-   │nudge_engine│ │  app.py    │
-   │(multilingual│ │(Flask API) │
-   │ SMS/WhatsApp)│ │ 25+ routes │
-   └────────────┘ └─────┬──────┘
-                        │
-            ┌───────────▼───────────┐
-            │     Frontend          │
-            │  Three.js Globe       │
-            │  Chart.js Dashboards  │
-            │  Leaflet Maps         │
-            │  Glassmorphism UI     │
-            └───────────────────────┘
+```mermaid
+flowchart TB
+    subgraph DATA["Earth Observation & Weather Ingestion"]
+        S2["Sentinel-2 L2A<br/>Copernicus STAC API"] --> PIPE["pipeline.py<br/>NDVI · NDWI · LSWI · BSI · RECI"]
+        OM["Open-Meteo API<br/>7-Day Forecast · ET0 · Rain"] --> PIPE
+        PIPE --> DB[("SQLite Time-Series DB<br/>Fields · Observations · Anomalies")]
+    end
+
+    subgraph MODELS["Analytical Models & Edge ONNX Pipeline (models.py)"]
+        DB --> SMC["Soil Moisture Estimator<br/>(24-Feature + PyTorch -> ONNX Export)"]
+        DB --> PEST["Pest Anomaly Detector<br/>(8 Spectral Indices)"]
+        DB --> YIELD["Multi-Factor Yield Forecaster<br/>(7-Factor Phenology)"]
+    end
+
+    subgraph DELIVERY["Multilingual Nudges & Interactive Dashboard"]
+        SMC & PEST & YIELD --> NUDGE["nudge_engine.py<br/>EN · HI · PA · KN · TE<br/>Irrigation, Rainfed & Pest Alerts"]
+        SMC & PEST & YIELD --> API["app.py (Flask REST API)<br/>Hardened CORS · Localhost Default"]
+        NUDGE --> API
+        API --> UI["Web Console<br/>Three.js 3D Globe · Leaflet Maps · Chart.js"]
+    end
 ```
 
 ---
