@@ -313,8 +313,12 @@ NUDGE_TEMPLATES = {
         "pa": "ਖੇਤ {field}: ਮਿੱਟੀ ਵਿੱਚ ਨਮੀ ਕਾਫ਼ੀ — ਇਸ ਹਫ਼ਤੇ ਸਿੰਚਾਈ ਨਾ ਕਰੋ। ਬੱਚਤ: ~{savings}L ਪਾਣੀ।",
     },
     "pest_alert": {
-        "en": " Field {field}: Spectral anomaly detected in {zone}. Possible pest/disease. Inspect and send photo via WhatsApp.",
-        "hi": " खेत {field}: {zone} में असामान्यता। कीट/रोग संभव। जांचें और WhatsApp पर फोटो भेजें।",
+        "en": "Field {field}: Spectral anomaly detected in {zone}. Possible pest/disease. Inspect and send photo via WhatsApp.",
+        "hi": "खेत {field}: {zone} में असामान्यता। कीट/रोग संभव। जांचें और WhatsApp पर फोटो भेजें।",
+    },
+    "rainfed_conservation": {
+        "en": "Field {field}: {stress_label} on rainfed plot (SMC {smc}%). Apply mulching/soil bunding to conserve moisture and monitor rainfall forecast.",
+        "hi": "खेत {field}: वर्षा आधारित खेत में नमी की कमी (SMC {smc}%)। मल्चिंग/मेड़बंदी से नमी बचाएं और बारिश के पूर्वानुमान पर नज़र रखें।",
     },
     "yield_forecast": {
         "en": "Field {field}: Estimated yield {yield_val} ± {uncertainty} tonnes/ha. {risk_note}",
@@ -335,8 +339,19 @@ ONNX_CONFIG = {
 }
 
 # ─── Database ───
-DB_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "krishi_sathi.db")
+DB_PATH = os.getenv(
+    "KRISHI_SATHI_DB_PATH",
+    os.path.join(os.path.dirname(os.path.abspath(__file__)), "krishi_sathi.db"),
+)
 
 # ─── Server ───
-DEFAULT_PORT = 5000
-DEBUG_MODE = True
+DEFAULT_HOST = os.getenv("FLASK_HOST", "127.0.0.1")
+DEFAULT_PORT = int(os.getenv("PORT", "5000"))
+DEBUG_MODE = os.getenv("FLASK_DEBUG", "0") == "1"
+CORS_ORIGINS = [
+    origin.strip()
+    for origin in os.getenv(
+        "CORS_ORIGINS", "http://localhost:5000,http://127.0.0.1:5000"
+    ).split(",")
+    if origin.strip()
+]

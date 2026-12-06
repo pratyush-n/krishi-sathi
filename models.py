@@ -329,8 +329,11 @@ class SoilMoistureCNN:
     def batch_predict(self, fields_data: List[Dict]) -> List[Dict]:
         """Run predictions for multiple fields."""
         results = []
+        valid_keys = (
+            set(self.predict.__code__.co_varnames[:self.predict.__code__.co_argcount])
+            - {"self"}
+        )
         for fd in fields_data:
-            valid_keys = set(self.predict.__code__.co_varnames[:self.predict.__code__.co_argcount])
             kwargs = {k: fd[k] for k in fd if k in valid_keys}
             pred = self.predict(**kwargs)
             pred["field_id"] = fd.get("field_id")
@@ -951,6 +954,24 @@ def get_export_manifest_path() -> str:
         ONNX_CONFIG.get("manifest_filename", "model_export_manifest.json"),
     )
 
+
+def get_relative_artifact_path() -> str:
+    """Return relative ONNX model artifact path for safe API/manifest display."""
+    export_dir = ONNX_CONFIG.get("export_dir", "artifacts").strip("/\\")
+    return f"{export_dir}/{ONNX_CONFIG.get('model_filename', 'krishi_sathi_smc_v2.onnx')}"
+
+
+def get_relative_export_script_path() -> str:
+    """Return relative export script path for safe API/manifest display."""
+    export_dir = ONNX_CONFIG.get("export_dir", "artifacts").strip("/\\")
+    return f"{export_dir}/{ONNX_CONFIG.get('export_script_filename', 'export_smc_to_onnx.py')}"
+
+
+def get_relative_manifest_path() -> str:
+    """Return relative model export manifest path for safe API/manifest display."""
+    export_dir = ONNX_CONFIG.get("export_dir", "artifacts").strip("/\\")
+    return f"{export_dir}/{ONNX_CONFIG.get('manifest_filename', 'model_export_manifest.json')}"
+
 def generate_model_export_script() -> str:
     """
     Generate the PyTorch ONNX export + quantization script
@@ -1058,14 +1079,14 @@ def write_model_export_script() -> str:
 
 
 def _write_export_manifest(status: str, onnx_created: bool, message: str) -> str:
-    """Write export manifest JSON and return absolute path."""
+    """Write export manifest JSON and return relative path."""
     manifest = {
         "status": status,
         "onnx_created": onnx_created,
         "message": message,
         "generated_at_utc": datetime.utcnow().isoformat() + "Z",
-        "artifact_path": get_model_artifact_path(),
-        "export_script_path": get_export_script_path(),
+        "artifact_path": get_relative_artifact_path(),
+        "export_script_path": get_relative_export_script_path(),
         "model_version": "v2.0-multi-param",
         "onnx": {
             "opset": ONNX_CONFIG.get("opset_version", 17),
@@ -1078,7 +1099,7 @@ def _write_export_manifest(status: str, onnx_created: bool, message: str) -> str
     manifest_path = get_export_manifest_path()
     with open(manifest_path, "w", encoding="utf-8") as f:
         json.dump(manifest, f, indent=2)
-    return manifest_path
+    return get_relative_manifest_path()
 
 
 def export_model_artifacts() -> Dict:
@@ -1090,8 +1111,10 @@ def export_model_artifacts() -> Dict:
       2) If PyTorch is available, exports a valid ONNX model file.
       3) Always writes a manifest describing status and paths.
     """
-    script_path = write_model_export_script()
+    write_model_export_script()
     artifact_path = get_model_artifact_path()
+    rel_artifact = get_relative_artifact_path()
+    rel_script = get_relative_export_script_path()
 
     try:
         import torch
@@ -1124,7 +1147,7 @@ def export_model_artifacts() -> Dict:
             do_constant_folding=True,
         )
 
-        manifest_path = _write_export_manifest(
+        rel_manifest = _write_export_manifest(
             status="success",
             onnx_created=True,
             message="ONNX artifact generated successfully.",
@@ -1132,13 +1155,13 @@ def export_model_artifacts() -> Dict:
         return {
             "ok": True,
             "onnx_created": True,
-            "artifact_path": artifact_path,
-            "export_script_path": script_path,
-            "manifest_path": manifest_path,
+            "artifact_path": rel_artifact,
+            "export_script_path": rel_script,
+            "manifest_path": rel_manifest,
             "requires": [],
         }
     except ImportError:
-        manifest_path = _write_export_manifest(
+        rel_manifest = _write_export_manifest(
             status="partial",
             onnx_created=False,
             message="PyTorch is not installed. Export script and manifest were generated.",
@@ -1146,25 +1169,25 @@ def export_model_artifacts() -> Dict:
         return {
             "ok": True,
             "onnx_created": False,
-            "artifact_path": artifact_path,
-            "export_script_path": script_path,
-            "manifest_path": manifest_path,
+            "artifact_path": rel_artifact,
+            "export_script_path": rel_script,
+            "manifest_path": rel_manifest,
             "requires": ["torch"],
             "note": "Install PyTorch and run artifacts/export_smc_to_onnx.py to generate ONNX.",
         }
-    except Exception as exc:
-        manifest_path = _write_export_manifest(
+    except Exception:
+        rel_manifest = _write_export_manifest(
             status="error",
             onnx_created=False,
-            message=f"Export failed: {exc}",
+            message="ONNX export failed.",
         )
         return {
             "ok": False,
             "onnx_created": False,
-            "artifact_path": artifact_path,
-            "export_script_path": script_path,
-            "manifest_path": manifest_path,
-            "error": str(exc),
+            "artifact_path": rel_artifact,
+            "export_script_path": rel_script,
+            "manifest_path": rel_manifest,
+            "error": "ONNX export failed",
         }
 
 

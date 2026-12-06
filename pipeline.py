@@ -115,8 +115,11 @@ def init_pipeline_db():
             ndvi_drop REAL,
             description TEXT,
             confirmed INTEGER DEFAULT 0,
-            detected_at TEXT DEFAULT (datetime('now'))
+            detected_at TEXT DEFAULT (datetime('now')),
+            UNIQUE(field_id, date, anomaly_type)
         );
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_anomalies_unique
+            ON anomalies(field_id, date, anomaly_type);
 
         -- Yield forecasts
         CREATE TABLE IF NOT EXISTS yield_forecasts (
@@ -382,12 +385,12 @@ def compute_ndvi(nir: float, red: float) -> float:
     return round((nir - red) / denom, 4)
 
 
-def compute_ndwi(nir: float, swir: float) -> float:
-    """NDWI = (NIR - SWIR) / (NIR + SWIR). Uses B08 and B11."""
-    denom = nir + swir
+def compute_ndwi(green: float, nir: float) -> float:
+    """McFeeters NDWI = (Green - NIR) / (Green + NIR). Uses B03 and B08."""
+    denom = green + nir
     if denom == 0:
         return 0.0
-    return round((nir - swir) / denom, 4)
+    return round((green - nir) / denom, 4)
 
 
 def compute_reci(nir: float, red_edge: float) -> float:
@@ -690,20 +693,29 @@ def fetch_weather(lat: float, lon: float, site_key: str, days_past: int = 30) ->
         data = resp.json()
 
         daily = data.get("daily", {})
-        dates = daily.get("time", [])
+        dates = daily.get("time") or []
+        temp_max_arr = daily.get("temperature_2m_max") or []
+        temp_min_arr = daily.get("temperature_2m_min") or []
+        humidity_arr = daily.get("relative_humidity_2m_mean") or []
+        rain_arr = daily.get("precipitation_sum") or []
+        wind_arr = daily.get("windspeed_10m_max") or []
+        et0_arr = daily.get("et0_fao_evapotranspiration") or []
         records = []
+
+        def _safe_at(seq, idx):
+            return seq[idx] if isinstance(seq, list) and idx < len(seq) else None
 
         conn = get_db()
         for i, date in enumerate(dates):
             record = {
                 "site_key": site_key,
                 "date": date,
-                "temp_max": daily.get("temperature_2m_max", [None])[i],
-                "temp_min": daily.get("temperature_2m_min", [None])[i],
-                "humidity": daily.get("relative_humidity_2m_mean", [None])[i],
-                "rainfall_mm": daily.get("precipitation_sum", [None])[i],
-                "wind_speed": daily.get("windspeed_10m_max", [None])[i],
-                "et0": daily.get("et0_fao_evapotranspiration", [None])[i],
+                "temp_max": _safe_at(temp_max_arr, i),
+                "temp_min": _safe_at(temp_min_arr, i),
+                "humidity": _safe_at(humidity_arr, i),
+                "rainfall_mm": _safe_at(rain_arr, i),
+                "wind_speed": _safe_at(wind_arr, i),
+                "et0": _safe_at(et0_arr, i),
             }
             records.append(record)
 
@@ -801,6 +813,7 @@ def run_daily_pipeline(site_key: str) -> Dict:
     4. Check for anomalies
     5. Generate irrigation nudges
     """
+    init_pipeline_db()
     site = PILOT_SITES.get(site_key)
     if not site:
         return {"error": f"Unknown site: {site_key}"}
@@ -844,5 +857,6 @@ def run_daily_pipeline(site_key: str) -> Dict:
     return results
 
 
-# Initialize on import
-init_pipeline_db()
+if __name__ == "__main__":
+    init_pipeline_db()
+    seed_pilot_fields()

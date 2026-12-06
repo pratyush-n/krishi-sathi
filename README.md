@@ -15,7 +15,7 @@
 
 **Krishi-Sathi** (Farmer's Companion) is an AI-first precision agriculture SaaS platform that bridges the gap between satellite imagery and actionable intelligence for India's 38M+ smallholder farmers.
 
-The platform processes **Sentinel-2 multispectral imagery** through a pipeline of three AI models — **Soil Moisture CNN**, **Pest Anomaly Detector**, and **Yield Forecaster** — all optimized for edge deployment on **AMD Ryzen™ AI NPU** via ONNX Runtime with INT8 quantization.
+The platform pairs **Sentinel-2 multispectral imagery** (via Copernicus STAC) and **Open-Meteo weather** with three physics-informed analytical models — **Soil Moisture Estimator**, **Pest Anomaly Detector**, and **Multi-Factor Yield Forecaster** — alongside a **PyTorch-to-ONNX export pipeline** targeting INT8 PTQ edge deployment on **AMD Ryzen™ AI NPU** via ONNX Runtime.
 
 ---
 
@@ -40,22 +40,20 @@ As Krishi-Sathi scales from pilot to production, the platform roadmap is designe
 | Feature | Description |
 |---------|-------------|
 | **3D Interactive Globe** | Three.js globe with 6 pilot site markers, satellite orbit trails, connection arcs, starfield, and zone-level agricultural analytics |
-| **Farmer View** | Simplified dashboard with health score ring, crop advisory, today's actions, weather, water balance, crop timeline, live telemetry, and alert digest |
+| **Farmer View** | Simplified dashboard with health score ring, crop advisory, today's actions, weather, water balance, crop timeline, and alert digest |
 | **Manager View** | Detailed analytics with NDVI/NDWI charts, soil moisture, anomaly detection, yield forecasts, and Leaflet field map |
 | **Crop Advisory** | Growth-stage-aware recommendations based on crop phenology models (Wheat, Rice, Sorghum, Cotton) |
-| **AI Model Accuracy** | Live model performance display — SMC CNN (96.2% R²), Pest Detector (93.7% F1), Yield Forecaster (91.4% R²) |
+| **Analytical ML & ONNX Export** | Multi-parameter Soil Moisture estimator (24 features), 8-index Pest Anomaly Detector, 7-factor Yield Forecaster, plus PyTorch → ONNX export for Ryzen AI NPU |
 | **Water Balance** | Rainfall vs ETc vs irrigation demand calculator with daily balance tracking |
 | **Crop Phenology Timeline** | Visual crop stage timeline with Kc values, progress bars, and estimated harvest dates |
-| **Live Edge Hub Telemetry** | Real-time NPU utilization, soil probe readings, hub metrics, next satellite pass |
 | **Alert Digest** | Executive summary of critical NDVI declines, low moisture, and pest anomalies |
 | **Site Comparison** | Side-by-side comparison of any two pilot sites across all metrics |
 | **Command Palette** | Ctrl+K quick navigation with search, keyboard shortcuts (F/M/G/E), and toast notifications |
 | **CSV Data Export** | One-click download of field data, indices, moisture, yield, and risk levels |
-| **Platform Statistics** | Live counts of observations, anomalies, nudges, forecasts across all sites |
-| **Irrigation Nudges** | Multilingual SMS/WhatsApp nudges in English, Hindi, Punjabi, Kannada, Telugu |
+| **Irrigation Nudges** | Multilingual SMS/WhatsApp nudges in English, Hindi, Punjabi, Kannada, Telugu (including rainfed conservation nudges) |
 | **Satellite Search** | Live STAC API integration with Copernicus Data Space for Sentinel-2 & Sentinel-1 imagery |
 | **Weather Integration** | Open-Meteo API for 7-day forecasts, ET₀, and rainfall tracking |
-| **AMD Ryzen AI NPU** | ONNX export pipeline with INT8 PTQ for VitisAI Execution Provider |
+| **AMD Ryzen AI NPU** | ONNX export pipeline with INT8 PTQ targeting `VitisAIExecutionProvider` (with CPU fallback) |
 | **Premium Footer** | Tech stack showcase, data sources, keyboard shortcut hints, live system health |
 
 ---
@@ -124,13 +122,13 @@ As Krishi-Sathi scales from pilot to production, the platform roadmap is designe
 
 ```bash
 # Clone the repository
-git clone https://github.com/YOUR_USERNAME/krishi-sathi.git
+git clone https://github.com/Pratyush-bit69/krishi-sathi.git
 cd krishi-sathi
 
 # Install dependencies
 pip install -r requirements.txt
 
-# Run the server
+# Run the server (binds to 127.0.0.1:5000 by default; set FLASK_HOST / FLASK_DEBUG / CORS_ORIGINS as needed)
 python app.py
 ```
 
@@ -156,26 +154,23 @@ Open **http://localhost:5000** in your browser.
 
 ---
 
-## AI Models
+## Analytical Models & ONNX Export
 
-### 1. Soil Moisture CNN
-- **Architecture**: 2D Conv + Temporal Encoder (GRU)
-- **Input**: 5 bands (B04, B08, B8A, B11, B12) × 5 time steps × 32×32 patch
-- **Output**: Volumetric soil moisture (%)
-- **Accuracy**: R² = 0.962, MAE < 4%
-- **Deployment**: ONNX → INT8 PTQ → Ryzen AI NPU
+In local/demo mode, `models.py` runs physics-informed analytical models calibrated per agro-climatic zone and crop profile, paired with a PyTorch-to-ONNX export workflow for edge deployment.
 
-### 2. Pest Anomaly Detector
-- **Method**: Unsupervised spectral change detection
-- **Features**: NDVI drop, Growth stage deviation, RedEdge Chlorophyll Index
-- **Accuracy**: F1 = 0.937
-- **Alert Types**: NDVI drop, Growth lag, Chlorophyll stress
+### 1. Soil Moisture Estimator (`SoilMoistureCNN`)
+- **Runtime Model**: Physics-informed 24-feature analytical model combining spectral water/vegetation indices (NDVI, NDWI, EVI, SAVI, MSAVI, NDRE, GNDVI, LSWI, NBR, BSI, CIG, RECI), derived features (LAI, fCover, VPD), 7/14/30-day rainfall, ET₀, crop Kc, irrigation type, and agro-zone calibration
+- **Production ONNX Export**: PyTorch multi-branch architecture blueprint (`artifacts/export_smc_to_onnx.py`) and exported ONNX graph (`artifacts/krishi_sathi_smc_v2.onnx`, opset 17, INT8 PTQ target for AMD Ryzen AI NPU)
+- **Output**: Volumetric soil moisture (%) with confidence score and component breakdown (target MAE < 4%)
 
-### 3. Yield Forecaster
-- **Method**: Multi-modal analytical (NDVI + SMC + Weather)
-- **Factors**: Vegetation vigor (45%), Water stress (30%), Weather (25%)
-- **Accuracy**: R² = 0.914
-- **Output**: Yield (t/ha) with uncertainty band and risk score
+### 2. Pest Anomaly Detector (`PestAnomalyDetector`)
+- **Method**: Unsupervised multi-index spectral change detection with temporal derivative (acceleration) analysis
+- **Features**: NDVI, EVI, NDRE, LSWI, GNDVI, RECI, CIG drops plus phenology growth-lag deviation
+- **Alert Types**: `pest_damage`, `water_stress`, `nutrient_deficiency`, `disease`, `ndvi_drop`, `growth_lag`, `chlorophyll_stress`, `accelerating_decline`
+
+### 3. Yield Forecaster (`YieldForecaster`)
+- **Method**: 7-factor analytical model (25+ features across vegetation vigor, water availability, canopy health, weather/GDD/VPD, soil cover, temporal trend, and anomaly count)
+- **Output**: Predicted yield (t/ha & total tonnes), uncertainty band, and multi-factor risk score
 
 ---
 
@@ -223,16 +218,25 @@ You can inspect deployment metadata and artifact availability via:
 ### Platform API (25+ endpoints)
 | Endpoint | Description |
 |----------|-------------|
-| `/api/config` | Site configuration & crop profiles |
-| `/api/dashboard/<site>` | Full dashboard data (indices, moisture, weather, yield) |
-| `/api/health` | System health (DB, uptime, memory) |
-| `/api/stats` | Platform-wide statistics |
-| `/api/export/<site>` | CSV data export |
+| `/api/info` | Application metadata, supported crops, and model stack |
+| `/api/sites` | Pilot site definitions and field metadata |
+| `/api/crops` | Supported crop profiles and growth-stage Kc curves |
+| `/api/dashboard/<site>` | Full dashboard data (indices, moisture, anomalies, weather, yield) |
+| `/api/indices/<field>` | Spectral index time series (13 indices) and summary stats |
+| `/api/soil-moisture/<field>` | Multi-parameter soil moisture estimate for a field |
+| `/api/anomalies/<field>` | Multi-index spectral pest/stress anomaly detection |
+| `/api/yield/<field>` | 7-factor yield forecast with uncertainty and risk breakdown |
+| `/api/nudges/<site>` | Multilingual irrigation, rainfed conservation, and pest alert nudges |
+| `/api/advisory/<site>` | Growth-stage and season-aware crop advisory |
+| `/api/weather/<site>` | Historical weather, rainfall, and ET₀ from Open-Meteo |
 | `/api/water-balance/<field>` | Rainfall vs ETc vs irrigation demand |
 | `/api/crop-calendar/<site>` | Crop phenology calendar with Kc values |
 | `/api/compare/<a>/<b>` | Side-by-side site comparison |
-| `/api/alerts/digest/<site>` | Alert severity digest |
-| `/api/telemetry/<site>` | Live edge hub telemetry (NPU, probes, hub) |
+| `/api/alerts/digest/<site>` | Prioritized alert severity digest |
+| `/api/export/<site>` | CSV data export |
+| `/api/model/info` | Model configuration and ONNX artifact status |
+| `/api/model/export-artifact` | Generate ONNX export script, model artifact, and manifest (`POST`) |
+| `/api/health` | System health (DB connectivity, uptime) |
 
 ---
 

@@ -119,7 +119,34 @@ class IrrigationNudgeEngine:
         elif smc_percent <= thresholds["critical"]:
             # Critical water stress
             duration = round(self.DURATION_PER_HA.get(irrigation_type, 60) * area_ha * 1.2)
-            
+
+            if irrigation_type == "rainfed" or duration <= 0:
+                template = NUDGE_TEMPLATES["rainfed_conservation"]
+                stress_label = "Critical moisture stress"
+                message_en = template["en"].format(
+                    field=field_name, stress_label=stress_label, smc=round(smc_percent, 1)
+                )
+                message_local = template.get(language, template["en"]).format(
+                    field=field_name, stress_label=stress_label, smc=round(smc_percent, 1)
+                )
+                return {
+                    "field_id": field_id,
+                    "nudge_type": "rainfed_conservation",
+                    "action": "conserve_moisture_urgent",
+                    "urgency": "critical",
+                    "message_en": message_en,
+                    "message_local": message_local,
+                    "language": language,
+                    "duration_minutes": 0,
+                    "reasoning": {
+                        "smc_current": smc_percent,
+                        "smc_critical": thresholds["critical"],
+                        "crop_stage_kc": round(kc, 2),
+                        "days_after_sowing": days_after_sowing,
+                        "irrigation_type": irrigation_type,
+                    },
+                }
+
             template = NUDGE_TEMPLATES["irrigate"]
             message_en = template["en"].format(
                 field=field_name, duration=duration, method=irrigation_type
@@ -165,7 +192,34 @@ class IrrigationNudgeEngine:
 
             # Irrigation needed
             duration = round(self.DURATION_PER_HA.get(irrigation_type, 60) * area_ha)
-            
+
+            if irrigation_type == "rainfed" or duration <= 0:
+                template = NUDGE_TEMPLATES["rainfed_conservation"]
+                stress_label = "Low soil moisture"
+                message_en = template["en"].format(
+                    field=field_name, stress_label=stress_label, smc=round(smc_percent, 1)
+                )
+                message_local = template.get(language, template["en"]).format(
+                    field=field_name, stress_label=stress_label, smc=round(smc_percent, 1)
+                )
+                return {
+                    "field_id": field_id,
+                    "nudge_type": "rainfed_conservation",
+                    "action": "conserve_moisture",
+                    "urgency": "medium",
+                    "message_en": message_en,
+                    "message_local": message_local,
+                    "language": language,
+                    "duration_minutes": 0,
+                    "reasoning": {
+                        "smc_current": smc_percent,
+                        "smc_trigger": round(adjusted_trigger, 1),
+                        "crop_stage_kc": round(kc, 2),
+                        "et0_today": et0_today,
+                        "irrigation_type": irrigation_type,
+                    },
+                }
+
             template = NUDGE_TEMPLATES["irrigate"]
             message_en = template["en"].format(
                 field=field_name, duration=duration, method=irrigation_type
@@ -239,7 +293,7 @@ class PestAlertEngine:
         message_en = template["en"].format(field=field_name, zone=zone)
         message_local = template.get(language, template["en"]).format(field=field_name, zone=zone)
 
-        urgency = "critical" if severity == "high" else ("medium" if severity == "medium" else "low")
+        urgency = "critical" if severity in ("critical", "high") else ("medium" if severity == "medium" else "low")
 
         return {
             "field_id": field_id,

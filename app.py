@@ -18,16 +18,15 @@ from flask_cors import CORS
 from datetime import datetime, timedelta
 import requests as http_requests
 import sqlite3
-import base64
 import json
 import os
-import traceback
 
 from config import (
     APP_NAME, APP_VERSION, APP_DESCRIPTION,
     STAC_API_URL, CDSE_TOKEN_URL, COLLECTIONS,
     PILOT_SITES, CROP_PROFILES, NUDGE_TEMPLATES,
-    S2_BANDS, ONNX_CONFIG, DB_PATH, DEFAULT_PORT, DEBUG_MODE,
+    S2_BANDS, ONNX_CONFIG, DB_PATH, DEFAULT_HOST, DEFAULT_PORT,
+    DEBUG_MODE, CORS_ORIGINS,
 )
 from pipeline import (
     init_pipeline_db, seed_pilot_fields, get_db,
@@ -42,28 +41,49 @@ from pipeline import (
 from models import (
     smc_model, pest_detector, yield_forecaster,
     generate_model_export_script, export_model_artifacts,
-    get_model_artifact_path, get_export_script_path, get_export_manifest_path,
+    get_model_artifact_path, get_relative_artifact_path,
+    get_relative_export_script_path, get_relative_manifest_path,
     estimate_lai, estimate_fcover, compute_vpd, compute_gdd,
 )
 from nudge_engine import nudge_generator
 
 # App Setup
 app = Flask(__name__, static_folder="static", static_url_path="")
-CORS(app)
+CORS(app, origins=CORS_ORIGINS)
+
+
+@app.errorhandler(500)
+def handle_internal_error(_err):
+    """Return generic JSON error without leaking stack traces or paths."""
+    return jsonify({"error": "Internal server error"}), 500
+
 
 # Initialize database and seed pilot fields
 init_pipeline_db()
 seed_pilot_fields()
 
 
+def _get_irrigation_type(field) -> str:
+    """Resolve irrigation type from either SQLite rows or config field dicts."""
+    return field.get("irrigation_type") or field.get("irrigation") or "rainfed"
+
+
+def _num_or_default(mapping, key, default):
+    """Return mapping[key] unless missing or None (preserving 0.0)."""
+    val = mapping.get(key)
+    return default if val is None else val
+
+
 def _build_smc_kwargs(latest, weather_7d, site, field, das):
-    """Build kwargs dict for smc_model.predict from latest indices + weather."""
+    """Build kwargs dict for smc_model.predict from latest indices + 7-day weather."""
     crop_profile = CROP_PROFILES.get(field.get("crop", "wheat"), CROP_PROFILES["wheat"])
     kc = 0.3
     for stage in crop_profile["growth_stages"].values():
         if stage["days"][0] <= das <= stage["days"][1]:
             kc = stage["kc"]
             break
+
+    weather_7d = list(weather_7d)[-7:] if weather_7d else []
 
     rainfall_7d = sum(w.get("rainfall_mm", 0) or 0 for w in weather_7d) if weather_7d else 0
     rainfall_14d = rainfall_7d * 1.8  # approximate
@@ -80,18 +100,18 @@ def _build_smc_kwargs(latest, weather_7d, site, field, das):
         temp_max, temp_min, humidity, wind_speed = 32.0, 18.0, 55.0, 10.0
 
     return {
-        "ndvi": latest.get("ndvi", 0.4),
-        "ndwi": latest.get("ndwi", 0.0),
-        "evi": latest.get("evi", 0.3),
-        "savi": latest.get("savi", 0.35),
-        "msavi": latest.get("msavi", 0.35),
-        "ndre": latest.get("ndre", 0.3),
-        "gndvi": latest.get("gndvi", 0.45),
-        "lswi": latest.get("lswi", 0.0),
-        "nbr": latest.get("nbr", 0.2),
-        "bsi": latest.get("bsi", 0.1),
-        "cig": latest.get("cig", 1.0),
-        "reci": latest.get("reci", 1.2),
+        "ndvi": _num_or_default(latest, "ndvi", 0.4),
+        "ndwi": _num_or_default(latest, "ndwi", 0.0),
+        "evi": _num_or_default(latest, "evi", 0.3),
+        "savi": _num_or_default(latest, "savi", 0.35),
+        "msavi": _num_or_default(latest, "msavi", 0.35),
+        "ndre": _num_or_default(latest, "ndre", 0.3),
+        "gndvi": _num_or_default(latest, "gndvi", 0.45),
+        "lswi": _num_or_default(latest, "lswi", 0.0),
+        "nbr": _num_or_default(latest, "nbr", 0.2),
+        "bsi": _num_or_default(latest, "bsi", 0.1),
+        "cig": _num_or_default(latest, "cig", 1.0),
+        "reci": _num_or_default(latest, "reci", 1.2),
         "rainfall_7d": rainfall_7d,
         "rainfall_14d": rainfall_14d,
         "rainfall_30d": rainfall_30d,
@@ -103,7 +123,7 @@ def _build_smc_kwargs(latest, weather_7d, site, field, das):
         "crop_kc": kc,
         "days_after_sowing": das,
         "agro_zone": site.get("agro_zone", "Indo-Gangetic Plains"),
-        "irrigation_type": field.get("irrigation", "rainfed"),
+        "irrigation_type": _get_irrigation_type(field),
     }
 
 
@@ -129,52 +149,6 @@ def _build_yield_kwargs(timeseries, field_id, crop, sowing_date, area_ha, weathe
         "anomaly_count": anomaly_count,
         "irrigation_type": irrigation_type,
     }
-
-
-# ═══════════════════════════════════════════════════════════════
-#  Credential Storage
-# ═══════════════════════════════════════════════════════════════
-
-def _init_cred_table():
-    conn = sqlite3.connect(DB_PATH)
-    conn.execute("""
-        CREATE TABLE IF NOT EXISTS credentials (
-            id INTEGER PRIMARY KEY CHECK (id = 1),
-            username TEXT NOT NULL,
-            password TEXT NOT NULL
-        )
-    """)
-    conn.commit()
-    conn.close()
-
-_init_cred_table()
-
-
-def save_credentials(username: str, password: str):
-    enc = base64.b64encode(password.encode()).decode()
-    conn = sqlite3.connect(DB_PATH)
-    conn.execute(
-        "INSERT OR REPLACE INTO credentials (id, username, password) VALUES (1, ?, ?)",
-        (username, enc),
-    )
-    conn.commit()
-    conn.close()
-
-
-def load_credentials():
-    conn = sqlite3.connect(DB_PATH)
-    row = conn.execute("SELECT username, password FROM credentials WHERE id = 1").fetchone()
-    conn.close()
-    if row:
-        return row[0], base64.b64decode(row[1]).decode()
-    return None
-
-
-def clear_credentials():
-    conn = sqlite3.connect(DB_PATH)
-    conn.execute("DELETE FROM credentials WHERE id = 1")
-    conn.commit()
-    conn.close()
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -216,31 +190,35 @@ def get_collections():
 
 @app.route("/api/credentials", methods=["GET"])
 def get_credentials():
-    creds = load_credentials()
-    if creds:
-        return jsonify({"saved": True, "username": creds[0]})
-    return jsonify({"saved": False})
+    """Credential persistence is disabled; check env token status only."""
+    return jsonify({
+        "saved": False,
+        "env_token_configured": bool(os.getenv("CDSE_ACCESS_TOKEN")),
+    })
 
 
 @app.route("/api/credentials", methods=["DELETE"])
 def delete_credentials():
-    clear_credentials()
+    """No-op endpoint retained for frontend logout compatibility."""
     return jsonify({"ok": True})
 
 
 @app.route("/api/token", methods=["POST"])
 def get_token():
-    data = request.get_json()
-    username = data.get("username") if data else None
-    password = data.get("password") if data else None
-    should_save = data.get("save", True) if data else False
+    """Exchange explicit Copernicus credentials for a token (or use CDSE_ACCESS_TOKEN env var)."""
+    data = request.get_json(silent=True) or {}
+    username = (data.get("username") or "").strip()
+    password = data.get("password") or ""
 
     if not username or not password:
-        saved = load_credentials()
-        if saved:
-            username, password = saved
-        else:
-            return jsonify({"error": "Credentials required"}), 400
+        env_token = os.getenv("CDSE_ACCESS_TOKEN")
+        if env_token:
+            return jsonify({
+                "access_token": env_token,
+                "expires_in": 600,
+                "refresh_token": "",
+            })
+        return jsonify({"error": "Explicit username and password required"}), 400
 
     try:
         resp = http_requests.post(
@@ -261,16 +239,14 @@ def get_token():
         resp.raise_for_status()
         token_data = resp.json()
 
-        if should_save:
-            save_credentials(username, password)
-
         return jsonify({
             "access_token": token_data.get("access_token", ""),
             "expires_in": token_data.get("expires_in", 600),
             "refresh_token": token_data.get("refresh_token", ""),
         })
-    except http_requests.exceptions.RequestException as e:
-        return jsonify({"error": f"Auth failed: {str(e)}"}), 500
+    except http_requests.exceptions.RequestException:
+        app.logger.exception("Copernicus token exchange failed")
+        return jsonify({"error": "Authentication service unavailable"}), 502
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -615,13 +591,23 @@ def get_yield_forecast(field_id):
     das = (datetime.utcnow() - sowing).days
 
     smc_series = []
+    weather_7d = weather[-7:] if weather else []
     for t in ts[-20:]:
-        t_kwargs = _build_smc_kwargs(t, weather, site, field, das)
+        t_kwargs = _build_smc_kwargs(t, weather_7d, site, field, das)
         pred = smc_model.predict(**t_kwargs)
         smc_series.append(pred["smc_percent"])
 
     anomalies_yf = pest_detector.detect_anomalies(ts, crop=field.get("crop", "wheat"), sowing_date=field.get("sowing_date", "2025-11-01"))
-    yk = _build_yield_kwargs(ts, field_id, field.get("crop", "wheat"), field.get("sowing_date", "2025-11-01"), field.get("area_ha", 1.0), weather, anomaly_count=len(anomalies_yf), irrigation_type=field.get("irrigation", "rainfed"))
+    yk = _build_yield_kwargs(
+        ts,
+        field_id,
+        field.get("crop", "wheat"),
+        field.get("sowing_date", "2025-11-01"),
+        field.get("area_ha", 1.0),
+        weather,
+        anomaly_count=len(anomalies_yf),
+        irrigation_type=_get_irrigation_type(field),
+    )
     yk["smc_series"] = smc_series
     forecast = yield_forecaster.forecast(**yk)
 
@@ -662,13 +648,23 @@ def get_site_yield(site_key):
         das = (datetime.utcnow() - sowing).days
 
         smc_series = []
+        weather_7d = weather[-7:] if weather else []
         for t in ts[-10:]:
-            t_kwargs = _build_smc_kwargs(t, weather, site, field, das)
+            t_kwargs = _build_smc_kwargs(t, weather_7d, site, field, das)
             pred = smc_model.predict(**t_kwargs)
             smc_series.append(pred["smc_percent"])
 
         anomalies_yf = pest_detector.detect_anomalies(ts, crop=field["crop"], sowing_date=field["sowing_date"])
-        yk = _build_yield_kwargs(ts, field["id"], field["crop"], field["sowing_date"], field["area_ha"], weather, anomaly_count=len(anomalies_yf), irrigation_type=field.get("irrigation", "rainfed"))
+        yk = _build_yield_kwargs(
+            ts,
+            field["id"],
+            field["crop"],
+            field["sowing_date"],
+            field["area_ha"],
+            weather,
+            anomaly_count=len(anomalies_yf),
+            irrigation_type=_get_irrigation_type(field),
+        )
         yk["smc_series"] = smc_series
         forecast = yield_forecaster.forecast(**yk)
         forecasts.append(forecast)
@@ -725,7 +721,7 @@ def generate_nudges(site_key):
             "name": field["name"],
             "crop": field["crop"],
             "sowing_date": field["sowing_date"],
-            "irrigation_type": field["irrigation"],
+            "irrigation_type": _get_irrigation_type(field),
             "area_ha": field["area_ha"],
             "smc_percent": pred["smc_percent"],
             "ndvi": latest.get("ndvi"),
@@ -815,8 +811,9 @@ def run_pipeline(site_key):
     try:
         result = run_daily_pipeline(site_key)
         return jsonify({"status": "ok", **result})
-    except Exception as e:
-        return jsonify({"error": str(e), "traceback": traceback.format_exc()}), 500
+    except Exception:
+        app.logger.exception("Pipeline execution failed for site %s", site_key)
+        return jsonify({"error": "Pipeline execution failed"}), 500
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -850,7 +847,7 @@ def dashboard(site_key):
         weather = get_weather_history(site_key, 30)
         sowing = datetime.strptime(field.get("sowing_date", "2025-11-01"), "%Y-%m-%d")
         das = (datetime.utcnow() - sowing).days
-        kwargs = _build_smc_kwargs(latest, weather, site, field, das)
+        kwargs = _build_smc_kwargs(latest, weather[-7:] if weather else [], site, field, das)
         pred = smc_model.predict(**kwargs)
 
         anomalies = pest_detector.detect_anomalies(
@@ -858,7 +855,16 @@ def dashboard(site_key):
         )
         total_anomalies += len(anomalies)
 
-        yk = _build_yield_kwargs(ts, field["id"], field["crop"], field["sowing_date"], field["area_ha"], weather, anomaly_count=len(anomalies), irrigation_type=field.get("irrigation", "rainfed"))
+        yk = _build_yield_kwargs(
+            ts,
+            field["id"],
+            field["crop"],
+            field["sowing_date"],
+            field["area_ha"],
+            weather,
+            anomaly_count=len(anomalies),
+            irrigation_type=_get_irrigation_type(field),
+        )
         yk["smc_series"] = [pred["smc_percent"]]
         yf = yield_forecaster.forecast(**yk)
 
@@ -869,13 +875,13 @@ def dashboard(site_key):
             "name": field["name"],
             "crop": field["crop"],
             "area_ha": field["area_ha"],
-            "irrigation": field["irrigation"],
+            "irrigation": _get_irrigation_type(field),
             "sowing_date": field["sowing_date"],
             "bbox": field["bbox"],
             "latest_ndvi": latest.get("ndvi"),
             "latest_ndwi": latest.get("ndwi"),
-            "ndvi_class": classify_ndvi(latest.get("ndvi", 0)) if latest.get("ndvi") else "unknown",
-            "ndwi_class": classify_ndwi(latest.get("ndwi", 0)) if latest.get("ndwi") else "unknown",
+            "ndvi_class": classify_ndvi(latest["ndvi"]) if latest.get("ndvi") is not None else "unknown",
+            "ndwi_class": classify_ndwi(latest["ndwi"]) if latest.get("ndwi") is not None else "unknown",
             "soil_moisture": pred["smc_percent"],
             "smc_category": pred["category"],
             "smc_confidence": pred["confidence"],
@@ -908,8 +914,8 @@ def dashboard(site_key):
             "total_area_ha": round(total_area, 1),
             "total_anomalies": total_anomalies,
             "avg_ndvi": round(
-                sum(f["latest_ndvi"] for f in fields_data if f["latest_ndvi"]) /
-                max(len([f for f in fields_data if f["latest_ndvi"]]), 1), 4
+                sum(f["latest_ndvi"] for f in fields_data if f["latest_ndvi"] is not None) /
+                max(len([f for f in fields_data if f["latest_ndvi"] is not None]), 1), 4
             ),
             "avg_smc": round(
                 sum(f["soil_moisture"] for f in fields_data) / max(len(fields_data), 1), 1
@@ -979,10 +985,10 @@ def model_info():
             "quantization": ONNX_CONFIG["quantization"],
             "execution_provider": ONNX_CONFIG["execution_provider"],
             "target_device": ONNX_CONFIG["target_device"],
-            "artifact_path": get_model_artifact_path(),
+            "artifact_path": get_relative_artifact_path(),
             "artifact_exists": os.path.exists(get_model_artifact_path()),
-            "export_script_path": get_export_script_path(),
-            "manifest_path": get_export_manifest_path(),
+            "export_script_path": get_relative_export_script_path(),
+            "manifest_path": get_relative_manifest_path(),
         },
     })
 
@@ -1077,7 +1083,7 @@ def get_advisory(site_key):
         # Season-based general tip
         if 6 <= month <= 9:
             tips.append("Monsoon season: watch for waterlogging and drainage issues")
-        elif 11 <= month <= 2:
+        elif month >= 11 or month <= 2:
             tips.append("Winter: protect crops from frost in early morning hours")
         elif 3 <= month <= 5:
             tips.append("Pre-monsoon heat: mulch fields to retain soil moisture")
@@ -1095,7 +1101,7 @@ def get_advisory(site_key):
             "water_requirement_mm": crop["water_requirement_mm"],
             "optimal_ndvi": crop["optimal_ndvi_peak"],
             "tips": tips[:4],
-            "irrigation_type": field["irrigation"],
+            "irrigation_type": _get_irrigation_type(field),
         })
 
     return jsonify({
@@ -1135,7 +1141,7 @@ def health_check():
         "status": "healthy" if db_ok else "degraded",
         "uptime_seconds": round(uptime_seconds),
         "uptime_human": _fmt_duration(uptime_seconds),
-        "database": {"connected": db_ok, "size_kb": db_size, "path": DB_PATH},
+        "database": {"connected": db_ok, "size_kb": db_size},
         "python_version": sys.version.split()[0],
         "pilot_sites": len(PILOT_SITES),
         "models_loaded": True,
@@ -1185,19 +1191,28 @@ def export_site_csv(site_key):
         weather = get_weather_history(site_key, 30)
         sowing = datetime.strptime(field.get("sowing_date", "2025-11-01"), "%Y-%m-%d")
         das = (datetime.utcnow() - sowing).days
-        kwargs = _build_smc_kwargs(latest, weather, site, field, das)
+        kwargs = _build_smc_kwargs(latest, weather[-7:] if weather else [], site, field, das)
         pred = smc_model.predict(**kwargs)
         anomalies = pest_detector.detect_anomalies(
             ts or [], crop=field["crop"], sowing_date=field["sowing_date"]
         )
-        yk = _build_yield_kwargs(ts or [], field["id"], field["crop"], field["sowing_date"], field["area_ha"], weather, anomaly_count=len(anomalies), irrigation_type=field.get("irrigation", "rainfed"))
+        yk = _build_yield_kwargs(
+            ts or [],
+            field["id"],
+            field["crop"],
+            field["sowing_date"],
+            field["area_ha"],
+            weather,
+            anomaly_count=len(anomalies),
+            irrigation_type=_get_irrigation_type(field),
+        )
         yk["smc_series"] = [pred["smc_percent"]]
         yf = yield_forecaster.forecast(**yk)
         writer.writerow([
             field["id"], field["name"], field["crop"], field["area_ha"],
-            field["irrigation"], field["sowing_date"],
-            round(latest.get("ndvi", 0), 4) if latest.get("ndvi") else "",
-            round(latest.get("ndwi", 0), 4) if latest.get("ndwi") else "",
+            _get_irrigation_type(field), field["sowing_date"],
+            round(latest["ndvi"], 4) if latest.get("ndvi") is not None else "",
+            round(latest["ndwi"], 4) if latest.get("ndwi") is not None else "",
             round(pred["smc_percent"], 1), pred["category"],
             len(anomalies), round(yf["yield_tonnes_ha"], 2), yf["risk_level"],
         ])
@@ -1369,7 +1384,7 @@ def compare_sites(site_a, site_b):
             ts = get_field_timeseries(field["id"], 30)
             if ts:
                 latest = ts[-1]
-                if latest.get("ndvi"): ndvi_vals.append(latest["ndvi"])
+                if latest.get("ndvi") is not None: ndvi_vals.append(latest["ndvi"])
                 weather_cmp = get_weather_history(key, 7)
                 sowing = datetime.strptime(field.get("sowing_date", "2025-11-01"), "%Y-%m-%d")
                 das = (datetime.utcnow() - sowing).days
@@ -1419,17 +1434,23 @@ def alert_digest(site_key):
         latest = ts[-1]
 
         # NDVI decline alert
-        if len(ts) >= 7:
-            recent_ndvi = [t["ndvi"] for t in ts[-7:] if t.get("ndvi")]
-            if len(recent_ndvi) >= 2 and recent_ndvi[-1] < recent_ndvi[0] - 0.05:
-                alerts.append({
-                    "type": "ndvi_decline",
-                    "severity": "warning" if recent_ndvi[-1] - recent_ndvi[0] > -0.1 else "critical",
-                    "field": field["name"],
-                    "field_id": field["id"],
-                    "message": f"NDVI dropped {abs(recent_ndvi[-1] - recent_ndvi[0]):.3f} in 7 days",
-                    "value": round(recent_ndvi[-1], 4),
-                })
+        recent_obs = [t for t in ts[-7:] if t.get("ndvi") is not None]
+        if len(recent_obs) >= 2 and recent_obs[-1]["ndvi"] < recent_obs[0]["ndvi"] - 0.05:
+            try:
+                d_start = datetime.strptime(recent_obs[0]["date"], "%Y-%m-%d")
+                d_end = datetime.strptime(recent_obs[-1]["date"], "%Y-%m-%d")
+                span_days = max((d_end - d_start).days, 1)
+                window_label = f"{span_days} days"
+            except (ValueError, KeyError, TypeError):
+                window_label = f"{len(recent_obs)} observations"
+            alerts.append({
+                "type": "ndvi_decline",
+                "severity": "warning" if recent_obs[-1]["ndvi"] - recent_obs[0]["ndvi"] > -0.1 else "critical",
+                "field": field["name"],
+                "field_id": field["id"],
+                "message": f"NDVI dropped {abs(recent_obs[-1]['ndvi'] - recent_obs[0]['ndvi']):.3f} over {window_label}",
+                "value": round(recent_obs[-1]["ndvi"], 4),
+            })
 
         # Soil moisture alert
         weather_7d = get_weather_history(site_key, 7)
@@ -1459,16 +1480,23 @@ def alert_digest(site_key):
                 "value": a.get("ndvi_drop"),
             })
 
-    # Sort by severity
-    sev_order = {"critical": 0, "warning": 1, "info": 2}
-    alerts.sort(key=lambda a: sev_order.get(a["severity"], 9))
+    # Sort by severity (includes both alert severities and pest anomaly severities)
+    sev_order = {
+        "critical": 0,
+        "high": 1,
+        "warning": 2,
+        "medium": 3,
+        "low": 4,
+        "info": 5,
+    }
+    alerts.sort(key=lambda a: sev_order.get(a.get("severity", "info"), 9))
 
     return jsonify({
         "site": site["short_name"],
         "site_key": site_key,
         "total_alerts": len(alerts),
-        "critical": sum(1 for a in alerts if a["severity"] == "critical"),
-        "warnings": sum(1 for a in alerts if a["severity"] == "warning"),
+        "critical": sum(1 for a in alerts if a.get("severity") == "critical"),
+        "warnings": sum(1 for a in alerts if a.get("severity") in ("warning", "high", "medium")),
         "alerts": alerts[:20],
         "generated_at": now.strftime("%Y-%m-%d %H:%M:%S"),
     })
@@ -1480,10 +1508,11 @@ def alert_digest(site_key):
 # ═══════════════════════════════════════════════════════════════
 
 if __name__ == "__main__":
+    host = os.getenv("FLASK_HOST", DEFAULT_HOST)
     port = int(os.environ.get("PORT", DEFAULT_PORT))
-    print(f"\n  [*] {APP_NAME} v{APP_VERSION} running at http://localhost:{port}")
+    print(f"\n  [*] {APP_NAME} v{APP_VERSION} running at http://{host}:{port}")
     print(f"  [*] {APP_DESCRIPTION}")
     print(f"  [*] Pilot sites: {', '.join(s['short_name'] for s in PILOT_SITES.values())}")
     print(f"  [*] Target hardware: {ONNX_CONFIG['target_device']}")
     print(f"  [*] API endpoints: 25+\n")
-    app.run(host="0.0.0.0", port=port, debug=DEBUG_MODE)
+    app.run(host=host, port=port, debug=DEBUG_MODE)
